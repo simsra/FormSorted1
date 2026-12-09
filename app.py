@@ -293,6 +293,7 @@ def checkout(req:Request, tier:str=Form(...), form:str=Form("aa"), health:str=Fo
     """Start a form -> free questions (pay at the end, on the preview page, choosing Download or Posted there)."""
     legacy_ok=LEGACY_TIERS_OK and form in FORMS and tier in FORMS[form].get("legacy_tiers",{})   # test servers only: old £99/£199 orders
     if form in TWO_OPTION_FORMS and form in FORMS and tier not in FORMS[form]["tiers"] and not legacy_ok: tier=default_tier(form)   # old £99/£199 links
+    if form=="bb" and BB.V2 and tier!=BB.ADDON_TIER: tier=BB.SOLO_TIER   # v2: any old link or price lands on today's BB_PRICE
     if form not in FORMS or (tier not in FORMS[form]["tiers"] and not legacy_ok) or (form=="bb" and tier!=BB.SOLO_TIER): raise HTTPException(400)
     ip=client_ip(req); c=db()
     day=time.time()-86400
@@ -1846,6 +1847,7 @@ BB_TRUST="<div class=trust><h2 class=h3>Our promise</h2><ul class=ticks><li><str
 BB_ITEMS=["Answers for each health and walking question on the online Blue Badge application, ready to copy and paste","A hidden-disability write-up in your own words, if journeys are hard for reasons other than walking","A checklist of what to upload, and the photo and proof you need","If the council says no: a letter asking them to look at the decision again","You check every word. You apply yourself"]
 BB_BULLETS=["Answers for each health and walking question, ready to copy and paste","A checklist of what to upload, and the photo and proof you need","A letter asking the council to look again, if they say no","You check every word. You apply yourself"]
 def bb_summary(pv=""):
+    if BB.V2: return bb2_summary(pv)
     n,p,_=FORMS["bb"]["tiers"][BB.SOLO_TIER]
     return page(bbprog(1)+pv+f"""<p class=caption>Blue Badge application</p><h1>Your package</h1><p class=one>Nothing to pay now. You pay once, at the end, after the questions. About 3 minutes, mostly taps.</p>
 <div class=pkgs><div class="pkg one"><h2>{esc(n)}</h2><p class=pr>{gbp(p)} <small>one-off</small></p><ul class=ticks>{''.join(f'<li>{esc(i)}</li>' for i in BB_BULLETS)}</ul>
@@ -1862,6 +1864,7 @@ def bb_form(token:str):
     if o["form"]!="bb": raise HTTPException(404)
     if o["status"]=="paid": return RedirectResponse(f"/bb/{token}/documents",303)
     d=bb_data(o); d.setdefault("else",{})
+    if BB.V2: return bb2_form(o,d)
     return page(bbprog(3)+f"""<h1>Your Blue Badge answers</h1><p class=lead>Tap what applies. It takes about 3 minutes.</p>
 <form method=post action=/bb/{token} class=intake>{BB.body(d)}<button class="btn btn-wide">Continue</button></form><p class=hint>{esc(BB.NOT_ELIG)}</p>""","Blue Badge answers",minimal=True)
 @app.post("/bb/{token}")
@@ -1874,6 +1877,7 @@ async def bb_save(token:str, req:Request):
     if not BB.ready(d): return page(f"<h1>Just one more thing</h1><p class=lead>Please tell us how far you can walk, or what makes journeys hard, so we have something to write up.</p><p><a class=btn href=/bb/{token}>Go back</a></p>","One more thing",minimal=True)
     return RedirectResponse(f"/preview/{token}",303)
 def bb_preview(o):
+    if BB.V2 and BB.is_v2(bb_data(o)): return bb2_preview(o)
     token=o["token"]; n,p,_=tier_info("bb",o["tier"]); d=bb_data(o); k=len(BB.answers(d))
     return page(bbprog(4)+f"""<div class=summary><p class=caption>Your answers are saved</p><h1>Your Blue Badge answers are ready to prepare</h1>
 <ul class=ticks><li>{k} answers to write up for the online application</li>{''.join(f'<li>{esc(i)}</li>' for i in BB_ITEMS[1:4])}</ul>
@@ -1885,6 +1889,7 @@ def bb_preview(o):
 def bb_documents(token:str):
     o=ready(token)
     if o["form"]!="bb": raise HTTPException(404)
+    if BB.V2 and BB.is_v2(bb_data(o)): return bb2_documents(o)
     files=[("blue-badge-answers.html","Your Blue Badge answers, hidden-disability write-up and checklist")]
     return page(bbprog(5)+f"""<div class=done><h1>Your Blue Badge answers are ready</h1><p>Copy each answer into the matching part of the online application, or your council's paper form. Change anything that isn't right.</p></div>
 {''.join(f'<div class=dl><span><strong>{esc(l)}</strong></span><a class=btn href="/bb/{token}/file/{f}" download>Download</a></div>' for f,l in files)}
@@ -1894,7 +1899,11 @@ def bb_documents(token:str):
 @app.get("/bb/{token}/file/{name}")
 def bb_file(token:str,name:str):
     o=ready(token)
-    if o["form"]!="bb" or name!="blue-badge-answers.html": raise HTTPException(404)
+    if o["form"]!="bb": raise HTTPException(404)
+    if name=="blue-badge-pack.pdf" and BB.V2 and BB.is_v2(bb_data(o)):
+        if not bb_data(o).get("confirmed_at"): return RedirectResponse(f"/bb/{token}/documents#pack",303)   # check and confirm first
+        return Response(BB.pdf(bb_data(o),BRAND),media_type="application/pdf",headers={"Content-Disposition":'attachment; filename="blue-badge-pack.pdf"'})
+    if name!="blue-badge-answers.html": raise HTTPException(404)
     return HTMLResponse(BB.answers_html(bb_data(o)),headers={"Content-Disposition":'attachment; filename="blue-badge-answers.html"'})
 @app.post("/bb/{token}/letter")
 def bb_letter(token:str, decision_date:str=Form(...), reason:str=Form("")):
@@ -1968,3 +1977,76 @@ def chat_intake(o,token,form,d,secs,ids,sec,i,left,refused,first,ret=False):
 <form method=post action=/intake/{token} id=qform{' data-last=1' if i==n-1 else ''} data-sec={sec}><input type=hidden name=sec value={sec}>{'<input type=hidden name=ret value=1>' if ret else ''}<p class=qcount id=qcount aria-live=polite hidden></p><div class=qs id=qs>{INTAKE.section_body(form,sec,d)}</div>
 <div class=navrow>{f'<button class="btn btn-2" name=nav value=back>Back</button>' if i else ''}<button class="btn btn-start" name=nav value=next>{'Back to your summary' if ret else 'Finish' if i==n-1 else 'Next: '+esc(secs[i+1][1])}</button></div>
 {'' if CHAT.convo() else '<div class=qtools>'+QHELP+'<p class=saved>Your answers are saved each time you finish a part.</p></div>'}</form></div>""",lab,minimal=True)
+
+# ---------------- Blue Badge application pack v2 (BB_V2=1; test copy, Dec 2026) ----------------
+# Same order record and steps as above: summary -> agree -> grouped questions -> free preview + pay at the end -> check, confirm, PDF.
+BB2_CSS="""<style>.bbsec{display:flex;gap:.6em;align-items:center;margin:1.6em 0 .2em}.bbn{display:inline-flex;width:1.7em;height:1.7em;border-radius:50%;background:#eef2ff;color:#2d3fb0;align-items:center;justify-content:center;font-size:.85em;font-weight:700}
+.bbt{border:1px solid #e4e7ec;border-radius:12px;padding:.75em 1em;margin:.6em 0;background:#fff}.bbt strong{display:block;font-size:.92em;margin-bottom:.25em}.bbt p{margin:0;color:#344054}
+.bbt .fade{display:inline-block;width:9em;height:.8em;vertical-align:middle;border-radius:4px;background:linear-gradient(90deg,#d0d5dd,#f2f4f7);margin-left:.3em}
+.cov{list-style:none;padding:0;margin:.4em 0}.cov li{display:flex;justify-content:space-between;gap:1em;padding:.45em 0;border-bottom:1px solid #f2f4f7}.cov .y{color:#067647;font-weight:600;white-space:nowrap}.cov .n{color:#b54708;white-space:nowrap}
+.howit3{counter-reset:s;list-style:none;padding:0}.howit3 li{counter-increment:s;padding:.35em 0 .35em 2.2em;position:relative}.howit3 li:before{content:counter(s);position:absolute;left:0;top:.3em;width:1.6em;height:1.6em;border-radius:50%;background:#eef2ff;color:#2d3fb0;font-weight:700;text-align:center;font-size:.85em;line-height:1.6em}
+.edit label{display:block;font-weight:600;margin:1em 0 .3em}.edit textarea{width:100%;box-sizing:border-box;min-height:3.2em;font:inherit;padding:.6em .7em;border:1px solid #d0d5dd;border-radius:8px}
+.copyrow{display:flex;justify-content:flex-end;margin-top:.3em}.copy{font-size:.85em}.okbar{background:#ecfdf3;border:1px solid #abefc6;border-radius:12px;padding:.8em 1em;margin:1em 0}</style>"""
+BB2_BULLETS=["Answers for each health and walking question on the online application, written only from what you tell us",
+             "A check against what councils look at, so nothing important is left out",
+             "A checklist of the photo, proof and evidence to upload",
+             "A letter asking the council to look again, if they say no",
+             "Delivered as a PDF. You check every word, then apply yourself"]
+BB2_TRUST="<div class=trust><h2 class=h3>Our promise</h2><ul class=ticks><li><strong>Pay at the end.</strong> Answer the questions and see your free preview first. You pay once, only when your pack is ready to download.</li><li><strong>Only your words.</strong> Every answer is built from what you told us. Nothing is made up. You check and change anything before you use it.</li><li><strong>You stay in control.</strong> You apply yourself, and we never contact your council for you.</li><li><strong>Yours to keep.</strong> Keep the PDF to use now, or later if you need to ask the council to look again.</li></ul></div>"
+def bb2_summary(pv=""):
+    n,p,_=FORMS["bb"]["tiers"][BB.SOLO_TIER]
+    return page(bbprog(1)+pv+BB2_CSS+f"""<p class=caption>Blue Badge application</p><h1>Your Blue Badge application pack</h1><p class=one>Answer plain questions, mostly taps, in about 5 minutes. Nothing to pay until the end.</p>
+<div class=pkgs><div class="pkg one"><h2>{esc(n)}</h2><p class=pr>{gbp(p)} <small>one-off</small></p><ul class=ticks>{''.join(f'<li>{esc(i)}</li>' for i in BB2_BULLETS)}</ul>
+<form method=post action=/checkout><input type=hidden name=form value=bb><input type=hidden name=tier value={BB.SOLO_TIER}><button class="btn btn-big">Start my pack</button></form></div></div>
+<h2 class=h3>How it works</h2><ol class=howit3><li>Answer questions about the condition, walking and journeys.</li><li>See a free preview of your answers.</li><li>Pay at the end, check your answers and download your PDF.</li></ol>
+<p class=hint>{esc(BB.NOT_ELIG)}</p><p class=hint>Already ordered an Attendance Allowance, DLA or PIP form with us? Add the Blue Badge pack for £15 from your documents page instead.</p><p class=change><a href="/">Choose a different form</a></p>""","Blue Badge application pack",minimal=True)
+def bb2_form(o,d):
+    token=o["token"]
+    return page(bbprog(3)+BB2_CSS+f"""<h1>Your Blue Badge questions</h1><p class=lead>3 short parts, mostly taps. Pick "Something else" if nothing fits.</p>
+<form method=post action=/bb/{token} class=intake>{BB.body(d)}<button class="btn btn-wide">See my free preview</button></form><p class=hint>{esc(BB.NOT_ELIG)}</p>""","Blue Badge questions",minimal=True)
+def bb2_preview(o):
+    token=o["token"]; n,p,_=tier_info("bb",o["tier"]); d=bb_data(o); cov=BB.coverage(d); got=sum(1 for _,ok in cov if ok)
+    rows="".join(f'<div class=bbt><strong>{esc(s)}</strong><p>{esc(t.rstrip(" …"))}<span class=fade aria-label="more after you pay"></span></p></div>' for s,t in BB.teaser(d))
+    cv="".join(f'<li><span>{esc(t)}</span><span class={"y" if ok else "n"}>{"✓ Covered" if ok else "Not mentioned"}</span></li>' for t,ok in cov)
+    return page(bbprog(4)+BB2_CSS+f"""<div class=summary><p class=caption>Your free preview</p><h1>Here's what your pack will say</h1>
+<p class=one>{len(BB.answers(d))} answers, written from what you told us. Here are the first few words of each. The full answers unlock when you pay.</p>{rows}
+<h2 class=h3>Your answers cover {got} of {len(cov)} things councils look at</h2><p class=hint>From the Department for Transport's guidance to councils in England. If something applies to you but isn't covered, <a href="/bb/{token}">add it to your answers</a>.</p><ul class=cov>{cv}</ul>
+<h2 class=h3>Pay and get your pack</h2><div class=total><span>{esc(n)}</span><strong id=paytotal>{'Included' if p==0 else gbp(p)}</strong></div>
+<form method=post action=/pay/{token} id=payform><div class=paybox><label class=cb><input type=checkbox name=waive required><span>Please prepare my pack straight away. I understand that once you start I lose my 14-day right to cancel.</span></label>
+<button class="btn btn-big" id=paybtn>{'Get my pack (included with Done for you Plus)' if p==0 else f'Pay {gbp(p)} and get my pack'}</button>{DCODE() if p else ''}</div></form>{BB2_TRUST}<p class=change><a href="/bb/{token}">Change my answers</a></p>
+<p class=hint>{esc(BB.NOT_ELIG)}</p><p class=hint>If you don't pay, we delete everything you told us after 7 days.</p></div>""","Your free preview",minimal=True)
+BB2_COPY_JS="""<script>document.querySelectorAll('button.copy').forEach(function(b){b.addEventListener('click',function(){var t=document.getElementById(b.dataset.for);if(navigator.clipboard){navigator.clipboard.writeText(t.value||t.textContent)}else{t.select();document.execCommand('copy')}b.textContent='Copied';setTimeout(function(){b.textContent='Copy'},1500)})})</script>"""
+def bb2_documents(o):
+    token=o["token"]; d=bb_data(o); ok=bool(d.get("confirmed_at")); A=BB.answers(d)
+    eds="".join(f'<input type=hidden name=s_{i} value="{esc(s)}"><label for=e_{i}>{esc(s)}</label><textarea id=e_{i} name=e_{i} maxlength=2000 rows={max(2,min(10,len(a)//70+1))}>{esc(a)}</textarea>'+(f'<div class=copyrow><button type=button class="btn btn-2 copy" data-for=e_{i}>Copy</button></div>' if ok else '') for i,(s,a) in enumerate(A))
+    top=(f"""<div class=okbar><strong>Your answers are confirmed.</strong> Download your pack, then copy each answer into the matching box on the online application.</div>
+<div class=dl><span><strong>Your Blue Badge application pack (PDF)</strong><br><small>Answers, what councils look at, your checklist and how to apply</small></span><a class=btn href="/bb/{token}/file/blue-badge-pack.pdf" download>Download PDF</a></div>
+<p class=hint>Ready to apply? Use the official application page: <a href="{BB.APPLY_URL}" rel=noopener>gov.uk/apply-blue-badge</a></p>""" if ok else
+         """<div class=inset><strong>Step 1: check your answers.</strong> Read each one and change anything that isn't right or isn't how you'd say it. Then confirm, and your PDF is ready to download.</div>""")
+    confirm=("" if ok else """<label class=cb><input type=checkbox name=truth value=1 required><span>I've checked these answers. They're true and in words I'm happy to use.</span></label>""")
+    btn=('<button class="btn btn-2" name=act value=save>Save my changes</button>' if ok else '<button class="btn btn-big" name=act value=confirm>Confirm my answers</button>')
+    return page(bbprog(5)+BB2_CSS+f"""<div class=done><h1>Your Blue Badge pack is ready</h1><p>Payment received. Everything below is built only from what you told us.</p></div>{top}
+<form method=post action=/bb/{token}/check class=edit id=pack>{eds}{confirm}<p>{btn}</p></form>
+<div class=panel><h2 class=h3>Turned down?</h2><p>Tell us the date on the council's letter and what it said. We'll prepare a letter asking them to look at the decision again, made from your answers. You send it.</p>
+<form method=post action=/bb/{token}/letter><label>Date on the letter<input type=date name=decision_date required></label><label>What the letter said (optional)<textarea name=reason maxlength=600 rows=3></textarea></label><button class="btn btn-2">Make my letter</button></form></div>
+<p class=hint>{esc(BB.NOT_ELIG)}</p><p class=small>We delete everything 90 days after your order. <a href=/delete/{token}>Delete my information now</a>.</p>{BB2_COPY_JS if ok else ''}""","Your Blue Badge pack")
+import re as _re2
+@app.post("/bb/{token}/check")
+async def bb2_check(token:str, req:Request):
+    """After payment: save the customer's own changes to any answer, and their confirmation that the answers are checked and true."""
+    o=ready(token)
+    d=bb_data(o)
+    if o["form"]!="bb" or not (BB.V2 and BB.is_v2(d)): raise HTTPException(404)
+    fm=await req.form(); orig=dict(BB.answers({**d,"edits":{}})); ed=dict(d.get("edits") or {})
+    for i in range(len(orig)+2):
+        s=str(fm.get(f"s_{i}") or ""); t=fm.get(f"e_{i}")
+        if s not in orig or t is None: continue
+        t=_re2.sub(r"[ \t]+"," ",_re2.sub(r"[\x00-\x08\x0b-\x1f<>]"," ",str(t))).strip()[:2000]
+        if t and t!=orig[s]: ed[s]=t
+        else: ed.pop(s,None)
+    d["edits"]=ed
+    if fm.get("act")=="confirm":
+        if not fm.get("truth"): return RedirectResponse(f"/bb/{token}/documents#pack",303)
+        d["confirmed_at"]=time.time()
+    c=db(); c.execute("update orders set intake=? where token=?",(json.dumps(d),token)); c.commit()
+    return RedirectResponse(f"/bb/{token}/documents#pack",303)

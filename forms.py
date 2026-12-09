@@ -108,8 +108,14 @@ FORMS["bb"]={"name":"Blue Badge","short":"Blue Badge application answers","form"
    "who":"anyone applying for a Blue Badge, or helping someone apply","topics":[],"pdf":None,"kind":"bluebadge",
    "tiers":{"29":("Blue Badge answers",2900,"Answers for the online Blue Badge application, ready to paste, a hidden-disability write-up, a checklist of what to upload, and a letter asking the council to look again if refused"),
             "15":("Blue Badge answers (add-on)",1500,"Answers for the online Blue Badge application, ready to paste, prepared from the answers you already gave us")},
+   "hidden_tiers":{},
    "included_tiers":{"0":("Blue Badge answers (included with Done for you Plus)",0,"Answers for the online Blue Badge application, ready to paste, prepared from the answers you already gave us")},
    "subject":"the person the badge is for"}
+import bluebadge as _BB
+if _BB.V2:   # Blue Badge pack v2 price test (BB_PRICE 29 / 39 / 49, default 39). The other prices stay readable for orders made at them.
+    _PK=lambda t:("Blue Badge application pack",int(t)*100,"Assessor-ready answers for the online Blue Badge application, built only from what you told us, a check of what councils look at, an evidence checklist, a letter asking the council to look again if refused, as a PDF")
+    FORMS["bb"]["hidden_tiers"]={t:_PK(t) for t in _BB.PRICES if t!=_BB.SOLO_TIER}
+    FORMS["bb"]["tiers"]={_BB.SOLO_TIER:_PK(_BB.SOLO_TIER),"15":("Blue Badge application pack (add-on)",1500,"The Blue Badge application pack, prepared from the answers you already gave us")}
 
 
 # Tick-"Yes" questions, derived from which topics have an approved answer (the model doesn't know DLA question numbers).

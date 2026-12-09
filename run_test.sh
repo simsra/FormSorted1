@@ -37,6 +37,9 @@ DATABASE_URL= SUPABASE_URL= WHOLE_FORM=1 WF_LOOKUPS=0 SQLITE_PATH=$CH/orders.db 
 DATABASE_URL= SUPABASE_URL= WF_LOOKUPS=0 CHAT_UI=0 SQLITE_PATH=$CH/orders0.db OUT_DIR=$CH/out0 $PY/uvicorn app:app --port ${PORT_CHAT0:-8041} >$CH/server0.log 2>&1 & C0=$!; sleep 3
 DATABASE_URL= SUPABASE_URL= $PY/python test_chat_ui.py http://localhost:${PORT_CHAT:-8040} http://localhost:${PORT_CHAT0:-8041} || R=1
 DATABASE_URL= SUPABASE_URL= $PY/python test_convo.py http://localhost:${PORT_CHAT:-8040} || R=1; kill $CS $C0
+BB2=${LOGDIR:-/tmp}/bb2-test; rm -rf $BB2; mkdir -p $BB2   # Blue Badge pack v2 (Dec 2026): BB_V2=1 on this server only
+DATABASE_URL= SUPABASE_URL= BB_V2=1 SQLITE_PATH=$BB2/orders.db OUT_DIR=$BB2/out $PY/uvicorn app:app --port ${PORT_BB2:-8043} >$BB2/server.log 2>&1 & B2=$!; sleep 3
+DATABASE_URL= SUPABASE_URL= BB_V2=1 SQLITE_PATH=$BB2/orders.db BB_PDF_OUT=$BB2/pack.pdf $PY/python test_bluebadge_v2.py http://localhost:${PORT_BB2:-8043} || R=1; kill $B2
 AS2=${LOGDIR:-/tmp}/assist-test; rm -rf $AS2; mkdir -p $AS2   # live help (16 Nov 2026): mock mode, its own limit and log
 DATABASE_URL= SUPABASE_URL= ASSIST_PER_DAY=5 ASSIST_LOG=$AS2/assist.jsonl SQLITE_PATH=$AS2/orders.db OUT_DIR=$AS2/out $PY/uvicorn app:app --port ${PORT_ASSIST:-8042} >$AS2/server.log 2>&1 & AP=$!; sleep 3
 DATABASE_URL= SUPABASE_URL= SQLITE_PATH=$AS2/orders.db $PY/python test_assist.py http://localhost:${PORT_ASSIST:-8042} $AS2/assist.jsonl || R=1; kill $AP; exit $R
